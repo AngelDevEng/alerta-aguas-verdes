@@ -307,13 +307,24 @@ describe('Backend 4a (e2e)', () => {
       const prev = process.env.ZONAS_CALOR_MIN_PESO;
       process.env.ZONAS_CALOR_MIN_PESO = '3';
       try {
-        // Coordenadas extremas para evitar cualquier colisión con tests previos
-        // en CI (grid ~100m en UTM 32717). Lat -3.65, Lon -80.45 está ~20 km
-        // al sur-oeste del área de tests habitual (-3.48, -80.24).
-        const lat = -3.6500;
-        const lng = -80.4500;
+        // Coordenada en el Pacífico (océano), ~1000 km al oeste de Perú.
+        // Garantiza celda ~100m vacía incluso con datos residuales en CI.
+        const lat = -10.0000;
+        const lng = -90.0000;
         const tipoId = await tipoIdDe('ROBO');
-        // Un SOLO incidente -> peso 1, que debe ser filtrado por minPeso=3.
+
+        // Verificación previa: la celda debe estar vacía (peso 0).
+        const ayer = new Date(Date.now() - 24 * 3600_000).toISOString();
+        const pre = await request(app.getHttpServer())
+          .get(`/api/v1/incidencias/zonas-calor?tipo=ROBO&desde=${encodeURIComponent(ayer)}`)
+          .set('Authorization', `Bearer ${tokenDirectivo}`);
+        expect(pre.status).toBe(200);
+        const preExistente = pre.body.find(
+          (z: any) => Math.abs(z.lat - lat) < 0.002 && Math.abs(z.lng - lng) < 0.002,
+        );
+        expect(preExistente).toBeUndefined();
+
+        // Un SOLO incidente -> peso 1, minPeso=3 => debe filtrarse.
         const c1 = await request(app.getHttpServer())
           .post('/api/v1/incidencias')
           .set('Authorization', `Bearer ${tokenAdmin}`)
@@ -321,7 +332,6 @@ describe('Backend 4a (e2e)', () => {
         expect(c1.status).toBe(201);
         createdIncidentIds.push(c1.body.id);
 
-        const ayer = new Date(Date.now() - 24 * 3600_000).toISOString();
         const res = await request(app.getHttpServer())
           .get(`/api/v1/incidencias/zonas-calor?tipo=ROBO&desde=${encodeURIComponent(ayer)}`)
           .set('Authorization', `Bearer ${tokenDirectivo}`);
