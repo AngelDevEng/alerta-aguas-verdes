@@ -159,6 +159,8 @@ export class IncidenciasService {
       params.push(q.tipo.toLowerCase());
       w += ` AND (lower(t.nombre) = $${params.length} OR lower(t.codigo) = $${params.length})`;
     }
+    const minPeso = q.minPeso ?? 3;
+    params.push(minPeso);
 
     return this.ds.query(
       `WITH pts AS (
@@ -175,6 +177,7 @@ export class IncidenciasService {
                 mode() WITHIN GROUP (ORDER BY tipo) AS tipo_mas_comun
            FROM pts
           GROUP BY celda
+         HAVING count(*) >= $${params.length}
        )
        SELECT round(ST_Y(ST_Transform(ST_Centroid(celda), 4326))::numeric, 6)::float AS lat,
               round(ST_X(ST_Transform(ST_Centroid(celda), 4326))::numeric, 6)::float AS lng,

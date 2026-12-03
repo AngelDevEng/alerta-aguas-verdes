@@ -50,6 +50,7 @@ describe('Sprint 6 estadisticas (e2e)', () => {
       await ds.query(`DELETE FROM usuarios WHERE id = ANY($1::uuid[])`, [userIds]);
     }
     await app.close();
+    if (ds?.isInitialized) await ds.destroy();
   });
 
   it('sin token -> 401', async () => {

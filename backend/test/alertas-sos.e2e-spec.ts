@@ -92,6 +92,7 @@ describe('Alertas SOS (e2e)', () => {
       await ds.query(`DELETE FROM usuarios WHERE id = ANY($1::uuid[])`, [userIds]);
     }
     await app.close();
+    if (ds?.isInitialized) await ds.destroy();
   });
 
   beforeEach(() => {
