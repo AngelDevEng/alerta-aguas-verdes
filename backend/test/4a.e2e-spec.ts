@@ -307,9 +307,10 @@ describe('Backend 4a (e2e)', () => {
       const prev = process.env.ZONAS_CALOR_MIN_PESO;
       process.env.ZONAS_CALOR_MIN_PESO = '3';
       try {
-        // Coordenadas lejos de los otros tests para caer en celda distinta (~100m grid).
-        const lat = -3.4950;
-        const lng = -80.2550;
+        // Coordenadas muy alejadas del área de tests típica (-3.48, -80.24)
+        // para garantizar una celda ~100m vacía en CI y local.
+        const lat = -3.5500;
+        const lng = -80.3000;
         const base = { tipoId: await tipoIdDe('ROBO'), latitud: lat, longitud: lng, descripcion: 'E2E umbral' };
         const c1 = await request(app.getHttpServer()).post('/api/v1/incidencias').set('Authorization', `Bearer ${tokenAdmin}`).send(base);
         const c2 = await request(app.getHttpServer()).post('/api/v1/incidencias').set('Authorization', `Bearer ${tokenAdmin}`).send(base);
