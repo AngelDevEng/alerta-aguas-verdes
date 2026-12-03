@@ -78,7 +78,8 @@ describe('Backend 4a (e2e)', () => {
       // Solo los usuarios que este archivo inserto (por id).
       await ds.query(`DELETE FROM usuarios WHERE id = ANY($1::uuid[])`, [[adminId, serenoId, directivoId]]);
     } finally {
-      await (app as INestApplication)?.close();
+      if (app) await app.close();
+      if (ds?.isInitialized) await ds.destroy();
     }
   });
 
@@ -248,7 +249,7 @@ describe('Backend 4a (e2e)', () => {
       const res = await request(app.getHttpServer())
         .get('/api/v1/incidencias/zonas-calor');
       expect(res.status).toBe(200);
-      expect(res.body).toHaveProperty('tipo', 'FeatureCollection');
+      expect(Array.isArray(res.body)).toBe(true);
     });
 
     it('SERENO autenticado tambien puede consultar (200)', async () => {
@@ -256,10 +257,11 @@ describe('Backend 4a (e2e)', () => {
         .get('/api/v1/incidencias/zonas-calor')
         .set('Authorization', `Bearer ${tokenSereno}`);
       expect(res.status).toBe(200);
+      expect(Array.isArray(res.body)).toBe(true);
     });
 
     it('DIRECTIVO puede consultar y recibe datos agregados', async () => {
-      // Dos ROBO hoy en el mismo punto: una celda con peso 2.
+      // Tres ROBO en el mismo punto para superar umbral de privacidad (peso < 3 no se expone).
       const base = { tipoId: await tipoIdDe('ROBO'), latitud: -3.4860, longitud: -80.2435, descripcion: 'E2E' };
       const c1 = await request(app.getHttpServer())
         .post('/api/v1/incidencias')
@@ -269,8 +271,12 @@ describe('Backend 4a (e2e)', () => {
         .post('/api/v1/incidencias')
         .set('Authorization', `Bearer ${tokenAdmin}`)
         .send(base);
-      expect([c1.status, c2.status]).toEqual([201, 201]);
-      createdIncidentIds.push(c1.body.id, c2.body.id);
+      const c3 = await request(app.getHttpServer())
+        .post('/api/v1/incidencias')
+        .set('Authorization', `Bearer ${tokenAdmin}`)
+        .send(base);
+      expect([c1.status, c2.status, c3.status]).toEqual([201, 201, 201]);
+      createdIncidentIds.push(c1.body.id, c2.body.id, c3.body.id);
 
       const ayer = new Date(Date.now() - 24 * 3600_000).toISOString();
       const res = await request(app.getHttpServer())
@@ -278,11 +284,72 @@ describe('Backend 4a (e2e)', () => {
         .set('Authorization', `Bearer ${tokenDirectivo}`);
       expect(res.status).toBe(200);
       expect(Array.isArray(res.body)).toBe(true);
-      const celda = res.body.find((z: any) => z.peso >= 2);
+      const celda = res.body.find((z: any) => Number(z.peso) >= 3 && z.tipo_mas_comun?.includes('Robo'));
       expect(celda).toBeTruthy();
-      expect(celda.tipo_mas_comun).toContain('Robo');
-      // Nunca filas individuales.
+      expect(celda).toEqual(expect.objectContaining({
+        lat: expect.any(Number),
+        lng: expect.any(Number),
+        peso: expect.any(Number),
+        tipo_mas_comun: expect.any(String),
+      }));
+      expect(Object.keys(celda).sort()).toEqual(['lat', 'lng', 'peso', 'tipo_mas_comun'].sort());
+      // Nunca filas individuales ni PII.
       expect(JSON.stringify(res.body)).not.toContain('"reportadoPor"');
+      expect(JSON.stringify(res.body)).not.toContain('"descripcion"');
+      expect(JSON.stringify(res.body)).not.toContain('"telefono"');
+      expect(JSON.stringify(res.body)).not.toContain('"id"');
+      // Coordenadas son centro de celda (~100m), no el punto exacto reportado.
+      expect(celda.lat).not.toBe(-3.4860);
+      expect(celda.lng).not.toBe(-80.2435);
+    });
+
+    it('no devuelve celdas con peso menor al umbral configurable', async () => {
+      const prev = process.env.ZONAS_CALOR_MIN_PESO;
+      process.env.ZONAS_CALOR_MIN_PESO = '3';
+      try {
+        // Coordenadas lejos de los otros tests para caer en celda distinta (~100m grid).
+        const lat = -3.4950;
+        const lng = -80.2550;
+        const base = { tipoId: await tipoIdDe('ROBO'), latitud: lat, longitud: lng, descripcion: 'E2E umbral' };
+        const c1 = await request(app.getHttpServer()).post('/api/v1/incidencias').set('Authorization', `Bearer ${tokenAdmin}`).send(base);
+        const c2 = await request(app.getHttpServer()).post('/api/v1/incidencias').set('Authorization', `Bearer ${tokenAdmin}`).send(base);
+        expect([c1.status, c2.status]).toEqual([201, 201]);
+        createdIncidentIds.push(c1.body.id, c2.body.id);
+
+        const ayer = new Date(Date.now() - 24 * 3600_000).toISOString();
+        const res = await request(app.getHttpServer())
+          .get(`/api/v1/incidencias/zonas-calor?tipo=ROBO&desde=${encodeURIComponent(ayer)}`)
+          .set('Authorization', `Bearer ${tokenDirectivo}`);
+        expect(res.status).toBe(200);
+        const cercana = (res.body as any[]).find((z) => Math.abs(z.lat - lat) < 0.002 && Math.abs(z.lng - lng) < 0.002);
+        expect(cercana).toBeUndefined();
+      } finally {
+        if (prev === undefined) delete process.env.ZONAS_CALOR_MIN_PESO;
+        else process.env.ZONAS_CALOR_MIN_PESO = prev;
+      }
+    });
+
+    it('excluye alertas sin_ubicacion del mapa de calor', async () => {
+      const [inc] = await ds.query(
+        `INSERT INTO incidencias (tipo_id, descripcion, prioridad, ubicacion, reportado_por)
+         VALUES ($1, 'E2E sin ubicacion', 'CRITICA', ST_SetSRID(ST_MakePoint($2, $3), 4326)::geography, $4)
+         RETURNING id`,
+        [await tipoIdDe('ROBO'), -80.2461, -3.4891, adminId],
+      );
+      createdIncidentIds.push(inc.id);
+      await ds.query(
+        `INSERT INTO alertas (incidencia_id, ubicacion, estado, origen, sin_ubicacion)
+         VALUES ($1, ST_SetSRID(ST_MakePoint($2, $3), 4326)::geography, 'ACTIVA', 'APP', true)`,
+        [inc.id, -80.2461, -3.4891],
+      );
+
+      const ayer = new Date(Date.now() - 24 * 3600_000).toISOString();
+      const res = await request(app.getHttpServer())
+        .get(`/api/v1/incidencias/zonas-calor?tipo=ROBO&desde=${encodeURIComponent(ayer)}`)
+        .set('Authorization', `Bearer ${tokenDirectivo}`);
+      expect(res.status).toBe(200);
+      const falsa = (res.body as any[]).find((z) => Math.abs(z.lat - (-3.4891)) < 0.0015 && Math.abs(z.lng - (-80.2461)) < 0.0015);
+      expect(falsa).toBeUndefined();
     });
   });
 
