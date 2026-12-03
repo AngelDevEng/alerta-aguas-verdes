@@ -307,23 +307,37 @@ describe('Backend 4a (e2e)', () => {
       const prev = process.env.ZONAS_CALOR_MIN_PESO;
       process.env.ZONAS_CALOR_MIN_PESO = '3';
       try {
-        // Coordenadas muy alejadas del área de tests típica (-3.48, -80.24)
-        // para garantizar una celda ~100m vacía en CI y local.
-        const lat = -3.5500;
-        const lng = -80.3000;
-        const base = { tipoId: await tipoIdDe('ROBO'), latitud: lat, longitud: lng, descripcion: 'E2E umbral' };
-        const c1 = await request(app.getHttpServer()).post('/api/v1/incidencias').set('Authorization', `Bearer ${tokenAdmin}`).send(base);
-        const c2 = await request(app.getHttpServer()).post('/api/v1/incidencias').set('Authorization', `Bearer ${tokenAdmin}`).send(base);
-        expect([c1.status, c2.status]).toEqual([201, 201]);
-        createdIncidentIds.push(c1.body.id, c2.body.id);
+        // Coordenadas extremas para evitar cualquier colisión con tests previos
+        // en CI (grid ~100m en UTM 32717). Lat -3.65, Lon -80.45 está ~20 km
+        // al sur-oeste del área de tests habitual (-3.48, -80.24).
+        const lat = -3.6500;
+        const lng = -80.4500;
+        const tipoId = await tipoIdDe('ROBO');
+        // Un SOLO incidente -> peso 1, que debe ser filtrado por minPeso=3.
+        const c1 = await request(app.getHttpServer())
+          .post('/api/v1/incidencias')
+          .set('Authorization', `Bearer ${tokenAdmin}`)
+          .send({ tipoId, latitud: lat, longitud: lng, descripcion: 'E2E umbral' });
+        expect(c1.status).toBe(201);
+        createdIncidentIds.push(c1.body.id);
 
         const ayer = new Date(Date.now() - 24 * 3600_000).toISOString();
         const res = await request(app.getHttpServer())
           .get(`/api/v1/incidencias/zonas-calor?tipo=ROBO&desde=${encodeURIComponent(ayer)}`)
           .set('Authorization', `Bearer ${tokenDirectivo}`);
         expect(res.status).toBe(200);
-        const cercana = (res.body as any[]).find((z) => Math.abs(z.lat - lat) < 0.002 && Math.abs(z.lng - lng) < 0.002);
-        expect(cercana).toBeUndefined();
+        expect(Array.isArray(res.body)).toBe(true);
+
+        // La celda del incidente creado no debe aparecer (peso 1 < 3).
+        const creada = res.body.find(
+          (z: any) => Math.abs(z.lat - lat) < 0.002 && Math.abs(z.lng - lng) < 0.002,
+        );
+        expect(creada).toBeUndefined();
+
+        // Además, TODAS las celdas devueltas deben cumplir peso >= minPeso.
+        for (const z of res.body) {
+          expect(z.peso).toBeGreaterThanOrEqual(3);
+        }
       } finally {
         if (prev === undefined) delete process.env.ZONAS_CALOR_MIN_PESO;
         else process.env.ZONAS_CALOR_MIN_PESO = prev;
